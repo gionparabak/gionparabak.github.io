@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#0f766e">
+  <title>Stok Gudang SPPG Pangli</title>
+  <style>
+    body { font-family: sans-serif; background: #f1f5f4; color: #14302b; margin: 0; padding: 16px; }
+    h1 { font-size: 24px; }
+    h2 { font-size: 19px; margin-top: 28px; }
+    input, select, button, textarea { box-sizing: border-box; width: 100%; font-size: 17px;
+      padding: 12px; margin-bottom: 8px; border-radius: 8px; border: 1px solid #9db5af; }
+    button { background: #0f766e; color: white; border: none; }
+    .keluar { background: #b45309; }
+    .kartu { background: white; border-radius: 8px; padding: 12px; margin-bottom: 8px; overflow-wrap: anywhere; }
+    .kartu button { width: auto; padding: 6px 12px; margin: 8px 0 0; background: #64748b; }
+  </style>
+</head>
+<body>
+  <h1>Stok Gudang SPPG Pangli</h1>
+
+  <input id="tanggal" type="date">
+  <input id="barang" list="daftarBarang" placeholder="Nama barang">
+  <datalist id="daftarBarang"></datalist>
+  <input id="jumlah" type="number" inputmode="decimal" placeholder="Jumlah">
+  <input id="satuan" placeholder="Satuan (kg, liter, pcs)">
+  <input id="ket" placeholder="Keterangan (pemasok, kondisi, dipakai untuk)">
+  <button onclick="catat('Masuk')">➕ Barang masuk</button>
+  <button class="keluar" onclick="catat('Keluar')">➖ Barang keluar</button>
+
+  <h2>Sisa stok</h2>
+  <div id="stok"></div>
+
+  <h2>Riwayat</h2>
+  <input id="bulan" type="month" onchange="tampil()">
+  <input id="cari" placeholder="Cari nama barang" oninput="tampil()">
+  <button onclick="kirim()">📤 Kirim riwayat ini ke WhatsApp</button>
+  <div id="riwayat"></div>
+
+  <h2>Database online</h2>
+  <p id="status">Belum tersambung.</p>
+  <input id="url" placeholder="URL Web App">
+  <input id="sandi" type="password" placeholder="Sandi">
+  <button onclick="sambung()">Simpan dan sinkronkan</button>
+
+  <h2>Cadangan data</h2>
+  <button onclick="cadangkan()">Buat cadangan</button>
+  <textarea id="cadangan" rows="4" placeholder="Teks cadangan"></textarea>
+  <button onclick="pulihkan()">Pulihkan dari teks ini</button>
+
+  <script>
+    const el = id => document.getElementById(id);
+    const KUNCI = "gudang";
+    let data = JSON.parse(localStorage.getItem(KUNCI) || "[]");
+
+    function hariIni() {
+      const d = new Date();
+      return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    }
+    const tgl = t => t.split("-").reverse().join("/");
+    const bulat = n => Math.round(n * 1000) / 1000;
+    const urut = list => [...list].sort((a, b) => a.tanggal.localeCompare(b.tanggal) || a.id - b.id);
+
+    // Returns current stock, or null if stock would ever drop below zero
+    function hitungStok(list, bolehMinus) {
+      const stok = {};
+      for (const t of urut(list)) {
+        const k = t.barang.toLowerCase();
+        if (!stok[k]) stok[k] = { barang: t.barang, satuan: t.satuan, jumlah: 0 };
+        stok[k].jumlah = bulat(stok[k].jumlah + (t.jenis === "Masuk" ? t.jumlah : -t.jumlah));
+        if (stok[k].jumlah < 0 && !bolehMinus) return null;
+      }
+      return stok;
+    }
+
+    function simpan() {
+      localStorage.setItem(KUNCI, JSON.stringify(data));
+      tampil();
+      sinkron();
+    }
+
+    let sibuk = false;
+    async function sinkron() {
+      const url = localStorage.getItem("url");
+      const kunci = localStorage.getItem("sandi");
+      if (!url || sibuk) return;
+      sibuk = true;
+      const baru = data.filter(t => !t.terkirim);
+      const buang = JSON.parse(localStorage.getItem("antreHapus") || "[]");
+      el("status").textContent = "Menyinkronkan...";
+      let ulang = false;
+      try {
+        const res = await fetch(url, { method: "POST", body: JSON.stringify({ kunci, baru, hapus: buang }) });
+        const hasil = await res.json();
+        if (hasil.error) throw new Error(hasil.error);
+
+        // Keep changes made while we were waiting
+        const antre = JSON.parse(localStorage.getItem("antreHapus") || "[]").filter(id => !buang.includes(id));
+        const susulan = data.filter(t => !t.terkirim && !baru.includes(t));
+        data = hasil.data.filter(t => !antre.includes(t.id)).concat(susulan);
+        localStorage.setItem("antreHapus", JSON.stringify(antre));
+        localStorage.setItem(KUNCI, JSON.stringify(data));
+        tampil();
+        el("status").textContent = "✅ Tersinkron " + new Date().toLocaleTimeString("id-ID");
+        ulang = antre.length > 0 || susulan.length > 0;
+      } catch (e) {
+        el("status").textContent = "⚠️ Belum tersinkron: " + e.message;
+      }
+      sibuk = false;
+      if (ulang) sinkron();
+    }
+
+    function sambung() {
+      localStorage.setItem("url", el("url").value.trim());
+      localStorage.setItem("sandi", el("sandi").value);
+      sinkron();
+    }
+
+    function catat(jenis) {
+      const tanggal = el("tanggal").value;
+      const barang = el("barang").value.trim();
+      const jumlah = Number(el("jumlah").value);
+      let satuan = el("satuan").value.trim();
+      if (!tanggal || !barang || !(jumlah > 0)) return alert("Isi tanggal, nama barang, dan jumlah.");
+      if (tanggal > hariIni()) return alert("Tanggal tidak boleh di masa depan.");
+
+      const lama = data.find(t => t.barang.toLowerCase() === barang.toLowerCase());
+      if (lama) {
+        if (satuan && satuan.toLowerCase() !== lama.satuan.toLowerCase())
+          return alert("Satuan " + lama.barang + " adalah " + lama.satuan);
+        satuan = lama.satuan;
+      }
+      if (!satuan) return alert("Isi satuan.");
+
+      const baru = { id: Date.now() * 1000 + Math.floor(Math.random() * 1000), tanggal, jenis, barang: lama ? lama.barang : barang,
+                     jumlah, satuan, ket: el("ket").value.trim() };
+      if (!hitungStok([...data, baru])) return alert("Stok tidak cukup pada tanggal tersebut.");
+      data.push(baru);
+      ["barang", "jumlah", "satuan", "ket"].forEach(id => el(id).value = "");
+      simpan();
+    }
+
+    function hapus(id) {
+      if (!confirm("Hapus catatan ini?")) return;
+      const sisa = data.filter(t => t.id !== id);
+      if (!hitungStok(sisa)) return alert("Tidak bisa dihapus: stok akan menjadi minus.");
+      data = sisa;
+      const antre = JSON.parse(localStorage.getItem("antreHapus") || "[]");
+      antre.push(id);
+      localStorage.setItem("antreHapus", JSON.stringify(antre));
+      simpan();
+    }
+
+    function terpilih() {
+      const bulan = el("bulan").value;
+      const cari = el("cari").value.trim().toLowerCase();
+      return urut(data).filter(t => t.tanggal.startsWith(bulan) && t.barang.toLowerCase().includes(cari));
+    }
+
+    const kalimat = t => tgl(t.tanggal) + " | " + t.jenis + " | " + t.barang + " " + t.jumlah + " " + t.satuan +
+      (t.ket ? " | " + t.ket : "");
+
+    function kartu(induk, teks) {
+      const k = document.createElement("div");
+      k.className = "kartu";
+      k.textContent = teks;
+      induk.appendChild(k);
+      return k;
+    }
+
+    function tampil() {
+      const stok = Object.values(hitungStok(data, true)).sort((a, b) => a.barang.localeCompare(b.barang));
+      el("stok").textContent = stok.length ? "" : "Belum ada barang.";
+      el("daftarBarang").textContent = "";
+      stok.forEach(s => {
+        kartu(el("stok"), s.barang + ": " + s.jumlah + " " + s.satuan);
+        const o = document.createElement("option");
+        o.value = s.barang;
+        el("daftarBarang").appendChild(o);
+      });
+
+      const list = terpilih().reverse();
+      el("riwayat").textContent = list.length ? "" : "Belum ada riwayat.";
+      list.forEach(t => {
+        const k = kartu(el("riwayat"), kalimat(t));
+        const b = document.createElement("button");
+        b.textContent = "Hapus";
+        b.onclick = () => hapus(t.id);
+        k.append(document.createElement("br"), b);
+      });
+    }
+
+    function kirim() {
+      const pesan = "*Riwayat Gudang SPPG Pangli*\n\n" + terpilih().map(kalimat).join("\n");
+      window.location.href = "https://wa.me/?text=" + encodeURIComponent(pesan);
+    }
+
+    function cadangkan() {
+      el("cadangan").value = JSON.stringify(data);
+      el("cadangan").select();
+    }
+
+    function pulihkan() {
+      let isi;
+      try {
+        isi = JSON.parse(el("cadangan").value);
+        if (!hitungStok(isi)) throw new Error();
+      } catch (e) {
+        return alert("Teks cadangan tidak valid.");
+      }
+      if (!confirm("Ganti semua data dengan cadangan ini?")) return;
+      data = isi;
+      simpan();
+    }
+
+    el("tanggal").value = hariIni();
+    el("url").value = localStorage.getItem("url") || "";
+    el("sandi").value = localStorage.getItem("sandi") || "";
+    window.addEventListener("online", sinkron);
+    tampil();
+    sinkron();
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+  </script>
+</body>
+</html>
